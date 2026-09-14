@@ -1,0 +1,226 @@
+// Data model for the photo-sharing platform.
+// Tables and columns use snake_case in Postgres; Prisma models stay camelCase.
+// Raw SQL in migrations adds CHECK constraints and row-level security that
+// Prisma cannot express (see prisma/migrations/*_constraints_and_rls).
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  ADMIN
+  TEAM_MEMBER
+}
+
+enum PhotoStatus {
+  PENDING
+  UPLOADED
+  FAILED
+}
+
+enum GalleryStatus {
+  DRAFT
+  PUBLISHED
+}
+
+// ---------------------------------------------------------------------------
+// Authentication (managed by Better Auth)
+// ---------------------------------------------------------------------------
+
+/// Admins self-register. Team members are created by, and belong to, exactly
+/// one admin (`managedById`). A CHECK constraint keeps role and manager consistent.
+model User {
+  id            String   @id
+  name          String
+  email         String   @unique
+  emailVerified Boolean  @default(false) @map("email_verified")
+  image         String?
+  role          Role     @default(ADMIN)
+  managedById   String?  @map("managed_by_id")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  managedBy   User?         @relation("TeamMembers", fields: [managedById], references: [id], onDelete: Restrict)
+  teamMembers User[]        @relation("TeamMembers")
+  sessions    Session[]
+  accounts    Account[]
+  ownedEvents Event[]       @relation("EventOwner")
+  memberships EventMember[]
+  photos      Photo[]
+
+  @@index([managedById])
+  @@map("users")
+}
+
+model Session {
+  id        String   @id
+  expiresAt DateTime @map("expires_at")
+  token     String   @unique
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+  ipAddress String?  @map("ip_address")
+  userAgent String?  @map("user_agent")
+  userId    String   @map("user_id")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+model Account {
+  id                    String    @id
+  accountId             String    @map("account_id")
+  providerId            String    @map("provider_id")
+  userId                String    @map("user_id")
+  accessToken           String?   @map("access_token")
+  refreshToken          String?   @map("refresh_token")
+  idToken               String?   @map("id_token")
+  accessTokenExpiresAt  DateTime? @map("access_token_expires_at")
+  refreshTokenExpiresAt DateTime? @map("refresh_token_expires_at")
+  scope                 String?
+  /// Scrypt hash produced by Better Auth; never plaintext.
+  password              String?
+  createdAt             DateTime  @default(now()) @map("created_at")
+  updatedAt             DateTime  @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("accounts")
+}
+
+model Verification {
+  id         String   @id
+  identifier String
+  value      String
+  expiresAt  DateTime @map("expires_at")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  @@index([identifier])
+  @@map("verifications")
+}
+
+/// Better Auth rate-limit counters, stored in the database so limits hold
+/// across serverless instances.
+model RateLimit {
+  id          String @id
+  key         String @unique
+  count       Int
+  lastRequest BigInt @map("last_request")
+
+  @@map("rate_limits")
+}
+
+// ---------------------------------------------------------------------------
+// Domain
+// ---------------------------------------------------------------------------
+
+model Event {
+  id          String    @id @default(cuid(2))
+  name        String    @db.VarChar(120)
+  description String?   @db.VarChar(2000)
+  eventDate   DateTime? @map("event_date") @db.Date
+  ownerId     String    @map("owner_id")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  owner   User          @relation("EventOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  members EventMember[]
+  photos  Photo[]
+  gallery Gallery?
+
+  @@index([ownerId, createdAt])
+  @@map("events")
+}
+
+/// Assignment of a team member to an event.
+model EventMember {
+  eventId String   @map("event_id")
+  userId  String   @map("user_id")
+  addedAt DateTime @default(now()) @map("added_at")
+
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([eventId, userId])
+  @@index([userId])
+  @@map("event_members")
+}
+
+/// Photo metadata only. The image itself lives in object storage at `storageKey`.
+model Photo {
+  id               String      @id @default(cuid(2))
+  eventId          String      @map("event_id")
+  uploadedById     String      @map("uploaded_by_id")
+  originalFilename String      @map("original_filename") @db.VarChar(255)
+  storageKey       String      @unique @map("storage_key") @db.VarChar(512)
+  contentType      String      @map("content_type") @db.VarChar(100)
+  sizeBytes        Int         @map("size_bytes")
+  status           PhotoStatus @default(PENDING)
+  createdAt        DateTime    @default(now()) @map("created_at")
+  uploadedAt       DateTime?   @map("uploaded_at")
+
+  event         Event          @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  uploadedBy    User           @relation(fields: [uploadedById], references: [id], onDelete: Restrict)
+  galleryPhotos GalleryPhoto[]
+
+  // Referenced by GalleryPhoto's composite foreign key.
+  @@unique([id, eventId])
+  @@index([eventId, status, createdAt])
+  @@index([eventId, uploadedById])
+  @@map("photos")
+}
+
+/// One gallery per event. The PIN is stored only as a hash; bumping
+/// `pinVersion` invalidates every customer access token issued before.
+model Gallery {
+  id          String        @id @default(cuid(2))
+  eventId     String        @unique @map("event_id")
+  slug        String        @unique @db.VarChar(64)
+  title       String        @db.VarChar(120)
+  pinHash     String?       @map("pin_hash")
+  pinVersion  Int           @default(0) @map("pin_version")
+  status      GalleryStatus @default(DRAFT)
+  publishedAt DateTime?     @map("published_at")
+  createdAt   DateTime      @default(now()) @map("created_at")
+  updatedAt   DateTime      @updatedAt @map("updated_at")
+
+  event  Event          @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  photos GalleryPhoto[]
+
+  // Referenced by GalleryPhoto's composite foreign key.
+  @@unique([id, eventId])
+  @@map("galleries")
+}
+
+/// Photos selected for a gallery. Both foreign keys include `eventId`, so the
+/// database itself rejects selecting a photo that belongs to a different event.
+model GalleryPhoto {
+  galleryId String   @map("gallery_id")
+  photoId   String   @map("photo_id")
+  eventId   String   @map("event_id")
+  addedAt   DateTime @default(now()) @map("added_at")
+
+  gallery Gallery @relation(fields: [galleryId, eventId], references: [id, eventId], onDelete: Cascade)
+  photo   Photo   @relation(fields: [photoId, eventId], references: [id, eventId], onDelete: Cascade)
+
+  @@id([galleryId, photoId])
+  @@index([photoId])
+  @@map("gallery_photos")
+}
+
+/// Fixed-window counters for customer PIN attempts (per gallery + client, and per gallery).
+model AccessRateLimit {
+  key     String   @id @db.VarChar(200)
+  count   Int      @default(0)
+  resetAt DateTime @map("reset_at")
+
+  @@map("access_rate_limits")
+}

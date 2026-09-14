@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Typecheck, lint, test, build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: photos_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    # Throwaway CI-only values for an ephemeral database. No real secrets are
+    # needed (or available) to verify the build.
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/photos_ci
+      DIRECT_URL: postgresql://postgres:postgres@localhost:5432/photos_ci
+      DATABASE_URL_TEST: postgresql://postgres:postgres@localhost:5432/photos_ci?schema=test
+      BETTER_AUTH_SECRET: ci-only-secret-value-not-used-in-any-environment
+      BETTER_AUTH_URL: http://localhost:3000
+      NEXT_TELEMETRY_DISABLED: "1"
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies (also generates the Prisma client)
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Check formatting
+        run: npm run format:check
+
+      - name: Unit tests
+        run: npm run test:unit
+
+      - name: Integration tests (migrates the test schema first)
+        run: npm run test:integration
+
+      # The integration run applied every migration to the test schema; the
+      # migrated database must match schema.prisma exactly (exit code 2 = drift).
+      - name: Check migrations match the Prisma schema
+        env:
+          DIRECT_URL: ${{ env.DATABASE_URL_TEST }}
+        run: npx prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code
+
+      - name: Build
+        run: npm run build
