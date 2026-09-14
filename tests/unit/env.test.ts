@@ -6,6 +6,11 @@ const valid = {
   DATABASE_URL: "postgresql://user:pass@db.example.com:6543/postgres",
   BETTER_AUTH_SECRET: "a".repeat(32),
   BETTER_AUTH_URL: "https://photos.example.com",
+  // Obviously fake storage values, shaped like the real ones.
+  R2_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
+  R2_ACCESS_KEY_ID: "fedcba9876543210fedcba9876543210",
+  R2_SECRET_ACCESS_KEY: "s".repeat(64),
+  R2_BUCKET: "example-photos",
 };
 
 describe("parseServerEnv", () => {
@@ -57,6 +62,37 @@ describe("parseServerEnv", () => {
     expect(() =>
       parseServerEnv({ ...valid, DATABASE_CA_CERT: "not-a-certificate" }),
     ).toThrow(/DATABASE_CA_CERT/);
+  });
+
+  it.each([
+    "R2_ACCOUNT_ID",
+    "R2_ACCESS_KEY_ID",
+    "R2_SECRET_ACCESS_KEY",
+    "R2_BUCKET",
+  ] as const)("requires %s", (key) => {
+    expect(() => parseServerEnv({ ...valid, [key]: undefined })).toThrow(
+      new RegExp(key),
+    );
+  });
+
+  it("rejects malformed storage settings without echoing them", () => {
+    const pastedUrl = "https://0123456789abcdef.r2.cloudflarestorage.com";
+    let message = "";
+    try {
+      parseServerEnv({
+        ...valid,
+        R2_ACCOUNT_ID: pastedUrl,
+        R2_SECRET_ACCESS_KEY: "short-secret-value",
+        R2_BUCKET: "Invalid_Bucket",
+      });
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toMatch(/R2_ACCOUNT_ID/);
+    expect(message).toMatch(/R2_SECRET_ACCESS_KEY/);
+    expect(message).toMatch(/R2_BUCKET/);
+    expect(message).not.toContain(pastedUrl);
+    expect(message).not.toContain("short-secret-value");
   });
 
   it("rejects an auth URL with a trailing slash", () => {

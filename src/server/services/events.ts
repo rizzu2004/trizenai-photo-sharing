@@ -1,7 +1,15 @@
 import "server-only";
 import { PhotoStatus, Role } from "@/generated/prisma/enums";
-import type { Actor } from "@/server/authz/policies";
+import { eventFormSchema } from "@/lib/validation/event";
+import {
+  assertAdmin,
+  assertCanManageEvent,
+  assertCanViewEvent,
+  type Actor,
+  type EventAccess,
+} from "@/server/authz/policies";
 import { db } from "@/server/db";
+import { parseInput } from "@/server/validate";
 
 export const EVENT_LIST_LIMIT = 100;
 
@@ -75,4 +83,79 @@ export async function listAccessibleEvents(
   }
 
   return [];
+}
+
+/** Creates an event owned by the calling admin. */
+export async function createEvent(
+  actor: Actor,
+  input: unknown,
+): Promise<{ id: string }> {
+  assertAdmin(actor);
+  const data = parseInput(eventFormSchema, input);
+  return db.event.create({
+    data: { ...data, ownerId: actor.id },
+    select: { id: true },
+  });
+}
+
+/** Updates an event's details. Owner only; others get 404 (or 403 if assigned). */
+export async function updateEvent(
+  actor: Actor,
+  eventId: string,
+  input: unknown,
+): Promise<void> {
+  await assertCanManageEvent(actor, eventId);
+  const data = parseInput(eventFormSchema, input);
+  await db.event.update({ where: { id: eventId }, data });
+}
+
+export type EventDetail = {
+  id: string;
+  name: string;
+  description: string | null;
+  eventDate: Date | null;
+  createdAt: Date;
+  ownerName: string;
+  access: EventAccess;
+  /** Uploaded photos the actor can see: all for the owner, own for members. */
+  visiblePhotoCount: number;
+  /** Assigned team members (owner only). */
+  memberCount: number | null;
+};
+
+/** An event the actor may view, with counts scoped to what they may see. */
+export async function getEventDetail(
+  actor: Actor,
+  eventId: string,
+): Promise<EventDetail> {
+  const access = await assertCanViewEvent(actor, eventId);
+  const photoScope =
+    access === "OWNER"
+      ? { status: PhotoStatus.UPLOADED }
+      : { status: PhotoStatus.UPLOADED, uploadedById: actor.id };
+
+  const event = await db.event.findUniqueOrThrow({
+    where: { id: eventId },
+    select: {
+      id: true,
+      name: true,
+      description: true,
+      eventDate: true,
+      createdAt: true,
+      owner: { select: { name: true } },
+      _count: { select: { photos: { where: photoScope }, members: true } },
+    },
+  });
+
+  return {
+    id: event.id,
+    name: event.name,
+    description: event.description,
+    eventDate: event.eventDate,
+    createdAt: event.createdAt,
+    ownerName: event.owner.name,
+    access,
+    visiblePhotoCount: event._count.photos,
+    memberCount: access === "OWNER" ? event._count.members : null,
+  };
 }

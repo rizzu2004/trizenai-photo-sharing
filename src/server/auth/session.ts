@@ -4,6 +4,11 @@ import { notFound, redirect } from "next/navigation";
 import { cache } from "react";
 import { Role } from "@/generated/prisma/enums";
 import { auth } from "@/server/auth/auth";
+import {
+  ForbiddenError,
+  NotFoundError,
+  UnauthorizedError,
+} from "@/server/errors";
 
 export type SessionUser = {
   id: string;
@@ -58,4 +63,29 @@ export async function requireAdmin(): Promise<SessionUser> {
   const user = await requireUser();
   if (user.role !== Role.ADMIN) notFound();
   return user;
+}
+
+/**
+ * For Server Actions and Route Handlers: throws a 401 error instead of
+ * redirecting, so callers can return a proper error response.
+ */
+export async function requireApiUser(): Promise<SessionUser> {
+  const user = await getCurrentUser();
+  if (!user) throw new UnauthorizedError();
+  return user;
+}
+
+/**
+ * For pages: turns a service's "not found" or "forbidden" into the 404 page,
+ * so a page never reveals whether a resource it can't show exists.
+ */
+export async function orNotFound<T>(promise: Promise<T>): Promise<T> {
+  try {
+    return await promise;
+  } catch (error) {
+    if (error instanceof NotFoundError || error instanceof ForbiddenError) {
+      notFound();
+    }
+    throw error;
+  }
 }

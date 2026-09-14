@@ -28,6 +28,28 @@ export const serverEnvSchema = z.object({
   BETTER_AUTH_SECRET: z
     .string()
     .min(32, "must be at least 32 characters of random data"),
+
+  // Cloudflare R2 (S3-compatible). Server-side only: these must never reach
+  // the browser. The endpoint is derived from the account id.
+  R2_ACCOUNT_ID: z
+    .string()
+    .regex(
+      /^[A-Za-z0-9]{16,128}$/,
+      "must be the Cloudflare account id (letters and digits, no URL)",
+    ),
+  R2_ACCESS_KEY_ID: z
+    .string()
+    .regex(/^[A-Za-z0-9]{16,128}$/, "must be an R2 access key id"),
+  R2_SECRET_ACCESS_KEY: z
+    .string()
+    .min(32, "must be an R2 secret access key")
+    .max(256),
+  R2_BUCKET: z
+    .string()
+    .regex(
+      /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/,
+      "must be a bucket name (lowercase letters, digits and hyphens)",
+    ),
   BETTER_AUTH_URL: z
     .url({ protocol: /^https?$/, error: "must be an http(s) URL" })
     .refine((value) => !value.endsWith("/"), "must not end with a slash"),

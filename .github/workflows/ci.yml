@@ -41,6 +41,12 @@ jobs:
       DATABASE_URL_TEST: postgresql://postgres:postgres@localhost:5432/photos_ci?schema=test
       BETTER_AUTH_SECRET: ci-only-secret-value-not-used-in-any-environment
       BETTER_AUTH_URL: http://localhost:3000
+      # Fake R2 values so the app's env validation passes. Tests use in-memory
+      # storage; CI never has (or needs) real storage credentials.
+      R2_ACCOUNT_ID: ciaccount000000000000000000000000
+      R2_ACCESS_KEY_ID: ciaccesskey000000000000000000000
+      R2_SECRET_ACCESS_KEY: ci-secret-access-key-not-a-real-credential
+      R2_BUCKET: ci-bucket-does-not-exist
       NEXT_TELEMETRY_DISABLED: "1"
 
     steps:

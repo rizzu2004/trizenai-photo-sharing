@@ -14,6 +14,12 @@ const securityHeaders = [
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
+  logging: {
+    // Development logs print every Server Action call with its arguments by
+    // default, which would write passwords (e.g. a new team member's) to the
+    // terminal. Secrets must never reach logs.
+    serverFunctions: false,
+  },
   async headers() {
     return [{ source: "/:path*", headers: securityHeaders }];
   },
