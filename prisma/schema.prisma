@@ -216,11 +216,14 @@ model GalleryPhoto {
   @@map("gallery_photos")
 }
 
-/// Fixed-window counters for customer PIN attempts (per gallery + client, and per gallery).
+/// Fixed-window counters for customer PIN attempts (per gallery + client, and
+/// per gallery) and upload API requests (per user).
 model AccessRateLimit {
   key     String   @id @db.VarChar(200)
   count   Int      @default(0)
   resetAt DateTime @map("reset_at")
 
+  // Expired counters are pruned by reset time.
+  @@index([resetAt])
   @@map("access_rate_limits")
 }

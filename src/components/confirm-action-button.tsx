@@ -18,8 +18,8 @@ import { Spinner } from "@/components/ui/spinner";
 import type { ActionResult } from "@/server/errors";
 
 /**
- * A destructive button that asks for confirmation, runs a Server Action,
- * shows its error inline and refreshes the page on success.
+ * A button that asks for confirmation, runs a Server Action, shows its error
+ * inline and refreshes the page on success. Destructive by default.
  */
 export function ConfirmActionButton({
   label,
@@ -28,13 +28,17 @@ export function ConfirmActionButton({
   confirmLabel,
   action,
   size = "sm",
+  variant = "destructive",
+  disabled = false,
 }: {
   label: React.ReactNode;
   title: string;
   description: React.ReactNode;
   confirmLabel: string;
-  action: () => Promise<ActionResult>;
+  action: () => Promise<ActionResult<unknown>>;
   size?: "sm" | "default";
+  variant?: "destructive" | "default" | "outline";
+  disabled?: boolean;
 }) {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
@@ -56,7 +60,7 @@ export function ConfirmActionButton({
     <div className="flex flex-col items-start gap-1">
       <AlertDialog>
         <AlertDialogTrigger asChild>
-          <Button variant="destructive" size={size} disabled={pending}>
+          <Button variant={variant} size={size} disabled={disabled || pending}>
             {pending && <Spinner />}
             {label}
           </Button>
@@ -68,7 +72,10 @@ export function ConfirmActionButton({
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={run}>
+            <AlertDialogAction
+              variant={variant === "destructive" ? "destructive" : "default"}
+              onClick={run}
+            >
               {confirmLabel}
             </AlertDialogAction>
           </AlertDialogFooter>

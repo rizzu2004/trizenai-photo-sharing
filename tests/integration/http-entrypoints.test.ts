@@ -9,6 +9,12 @@ import type { FakeStorage } from "@/server/storage/fake";
 const state = vi.hoisted(() => ({
   user: null as SessionUser | null,
   storage: null as FakeStorage | null,
+  requestHeaders: new Headers(),
+  cookiesSet: [] as {
+    name: string;
+    value: string;
+    options: Record<string, unknown>;
+  }[],
 }));
 
 vi.mock("@/server/auth/session", async (importOriginal) => {
@@ -36,6 +42,17 @@ vi.mock("@/server/storage", async (importOriginal) => {
 
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 
+// Request headers and the outgoing cookie jar of a Server Action call.
+vi.mock("next/headers", () => ({
+  headers: async () => state.requestHeaders,
+  cookies: async () => ({
+    get: () => undefined,
+    set: (name: string, value: string, options: Record<string, unknown>) => {
+      state.cookiesSet.push({ name, value, options });
+    },
+  }),
+}));
+
 const { POST: signUploads } =
   await import("@/app/api/events/[eventId]/uploads/route");
 const { POST: completeUploadsRoute } =
@@ -44,9 +61,16 @@ const { createEventAction, updateEventAction } =
   await import("@/app/(app)/events/actions");
 const { assignMemberAction, deletePhotoAction, removeMemberAction } =
   await import("@/app/(app)/events/[eventId]/actions");
+const galleryActions =
+  await import("@/app/(app)/events/[eventId]/gallery/actions");
+const { unlockGalleryAction, lockGalleryAction } =
+  await import("@/app/gallery/[slug]/actions");
 const { createTeamMemberAction } = await import("@/app/(app)/team/actions");
 const { FakeStorage: FakeStorageClass } = await import("@/server/storage/fake");
 const { db } = await import("@/server/db");
+const { viewCustomerGallery } =
+  await import("@/server/services/customer-gallery");
+const { UPLOAD_SIGN_RATE_LIMIT } = await import("@/server/services/uploads");
 const factories = await import("../helpers/factories");
 
 const APP_ORIGIN = "http://localhost:3000";
@@ -112,6 +136,8 @@ beforeEach(async () => {
   s = await seed();
   state.user = null;
   state.storage = new FakeStorageClass();
+  state.requestHeaders = new Headers({ "x-forwarded-for": "203.0.113.50" });
+  state.cookiesSet = [];
 });
 
 const oneJpeg = {
@@ -208,6 +234,35 @@ describe("POST /api/events/[eventId]/uploads", () => {
     const body = await response.json();
     expect(body.uploads).toHaveLength(1);
     expect(body.uploads[0].uploadUrl).toMatch(/^https:\/\/fake-storage\.test/);
+  });
+
+  it("answers request floods with 429 and Retry-After", async () => {
+    state.user = s.member;
+    const path = `/api/events/${s.event.id}/uploads`;
+    const statuses = await Promise.all(
+      Array.from(
+        { length: UPLOAD_SIGN_RATE_LIMIT.max },
+        async () =>
+          (
+            await signUploads(
+              jsonRequest(path, { files: [] }),
+              routeContext(s.event.id),
+            )
+          ).status,
+      ),
+    );
+    expect(new Set(statuses)).toEqual(new Set([400]));
+
+    const response = await signUploads(
+      jsonRequest(path, oneJpeg),
+      routeContext(s.event.id),
+    );
+    expect(response.status).toBe(429);
+    expect(Number(response.headers.get("retry-after"))).toBeGreaterThan(0);
+    expect(await response.json()).toMatchObject({
+      error: { code: "RATE_LIMITED" },
+    });
+    expect(await db.photo.count()).toBe(0);
   });
 });
 
@@ -374,5 +429,225 @@ describe("Server Actions", () => {
     });
     expect(log).toHaveBeenCalled();
     log.mockRestore();
+  });
+});
+
+describe("gallery Server Actions", () => {
+  const everyAction = (eventId: string, photoId: string) => [
+    () =>
+      galleryActions.setPhotoSelectionAction({
+        eventId,
+        photoIds: [photoId],
+        selected: true,
+      }),
+    () => galleryActions.selectAllPhotosAction({ eventId }),
+    () => galleryActions.clearSelectionAction({ eventId }),
+    () => galleryActions.setGalleryPinAction({ eventId }),
+    () => galleryActions.setGalleryPinAction({ eventId, pin: "482917" }),
+    () => galleryActions.publishGalleryAction({ eventId }),
+    () => galleryActions.unpublishGalleryAction({ eventId }),
+    () => galleryActions.updateGalleryTitleAction({ eventId, title: "Mine" }),
+  ];
+
+  it("return UNAUTHORIZED without a session", async () => {
+    const photo = await factories.createPhoto(s.event.id, s.member.id);
+    for (const run of everyAction(s.event.id, photo.id)) {
+      expect(await run()).toMatchObject({
+        ok: false,
+        error: { code: "UNAUTHORIZED" },
+      });
+    }
+  });
+
+  it("forbid team members from selecting, setting PINs and publishing", async () => {
+    const photo = await factories.createPhoto(s.event.id, s.member.id);
+    state.user = s.member;
+    for (const run of everyAction(s.event.id, photo.id)) {
+      expect(await run()).toMatchObject({
+        ok: false,
+        error: { code: "FORBIDDEN" },
+      });
+    }
+    expect(await db.gallery.count()).toBe(0);
+  });
+
+  it("hide the event from another workspace", async () => {
+    const photo = await factories.createPhoto(s.event.id, s.member.id);
+    state.user = s.adminB;
+    for (const run of everyAction(s.event.id, photo.id)) {
+      expect(await run()).toMatchObject({
+        ok: false,
+        error: { code: "NOT_FOUND" },
+      });
+    }
+    expect(await db.gallery.count()).toBe(0);
+  });
+
+  it("let the owner select photos, set a PIN (shown once) and publish", async () => {
+    const photo = await factories.createPhoto(s.event.id, s.member.id);
+    state.user = s.adminA;
+
+    expect(
+      await galleryActions.publishGalleryAction({ eventId: s.event.id }),
+    ).toMatchObject({ ok: false, error: { code: "CONFLICT" } });
+    expect(
+      await galleryActions.setPhotoSelectionAction({
+        eventId: s.event.id,
+        photoIds: [photo.id],
+        selected: true,
+      }),
+    ).toEqual({ ok: true, data: { selectedPhotoCount: 1 } });
+
+    const pinResult = await galleryActions.setGalleryPinAction({
+      eventId: s.event.id,
+    });
+    expect(pinResult).toMatchObject({
+      ok: true,
+      data: { pin: expect.stringMatching(/^\d{6}$/) },
+    });
+    expect(
+      await galleryActions.setGalleryPinAction({
+        eventId: s.event.id,
+        pin: "123456",
+      }),
+    ).toMatchObject({
+      ok: false,
+      error: {
+        code: "VALIDATION_ERROR",
+        fieldErrors: { pin: expect.any(Array) },
+      },
+    });
+
+    expect(
+      await galleryActions.publishGalleryAction({ eventId: s.event.id }),
+    ).toEqual({ ok: true, data: undefined });
+    expect(
+      (await db.gallery.findUniqueOrThrow({ where: { eventId: s.event.id } }))
+        .status,
+    ).toBe("PUBLISHED");
+  });
+});
+
+describe("customer Server Actions", () => {
+  const PIN = "482917";
+
+  async function publishedGallery() {
+    const photo = await factories.createPhoto(s.event.id, s.member.id);
+    state.user = s.adminA;
+    await galleryActions.setPhotoSelectionAction({
+      eventId: s.event.id,
+      photoIds: [photo.id],
+      selected: true,
+    });
+    await galleryActions.setGalleryPinAction({ eventId: s.event.id, pin: PIN });
+    await galleryActions.publishGalleryAction({ eventId: s.event.id });
+    // Customers have no account.
+    state.user = null;
+    return db.gallery.findUniqueOrThrow({ where: { eventId: s.event.id } });
+  }
+
+  it("set a path-scoped, httpOnly access cookie only for the correct PIN", async () => {
+    const gallery = await publishedGallery();
+
+    expect(
+      await unlockGalleryAction({ slug: gallery.slug, pin: "000001" }),
+    ).toMatchObject({ ok: false, error: { code: "UNAUTHORIZED" } });
+    expect(state.cookiesSet).toEqual([]);
+
+    expect(await unlockGalleryAction({ slug: gallery.slug, pin: PIN })).toEqual(
+      {
+        ok: true,
+        data: undefined,
+      },
+    );
+    expect(state.cookiesSet).toHaveLength(1);
+    const [cookie] = state.cookiesSet;
+    expect(cookie).toMatchObject({
+      // Plain http in tests; the __Secure- prefix and Secure flag apply on https.
+      name: "gallery_access",
+      options: {
+        httpOnly: true,
+        secure: false,
+        sameSite: "lax",
+        path: `/gallery/${gallery.slug}`,
+        maxAge: 12 * 60 * 60,
+      },
+    });
+
+    const view = await viewCustomerGallery(
+      { slug: gallery.slug, token: cookie!.value },
+      state.storage!,
+    );
+    expect(view.status).toBe("GRANTED");
+  });
+
+  it("limit PIN guesses per client address", async () => {
+    const gallery = await publishedGallery();
+    for (let i = 0; i < 5; i++) {
+      await unlockGalleryAction({ slug: gallery.slug, pin: "000001" });
+    }
+
+    expect(
+      await unlockGalleryAction({ slug: gallery.slug, pin: PIN }),
+    ).toMatchObject({
+      ok: false,
+      error: {
+        code: "RATE_LIMITED",
+        message: expect.stringMatching(/Try again in/),
+      },
+    });
+    expect(state.cookiesSet).toEqual([]);
+
+    // A different address is not affected.
+    state.requestHeaders = new Headers({ "x-forwarded-for": "198.51.100.7" });
+    expect(
+      await unlockGalleryAction({ slug: gallery.slug, pin: PIN }),
+    ).toMatchObject({
+      ok: true,
+    });
+  });
+
+  it("reveal nothing for unpublished, unknown or malformed galleries", async () => {
+    const gallery = await publishedGallery();
+    state.user = s.adminA;
+    await galleryActions.unpublishGalleryAction({ eventId: s.event.id });
+    state.user = null;
+
+    for (const input of [
+      { slug: gallery.slug, pin: PIN },
+      { slug: "doesNotExistButLooksFine", pin: PIN },
+      { slug: "../../x", pin: PIN },
+      null,
+      "garbage",
+    ]) {
+      expect(await unlockGalleryAction(input)).toMatchObject({
+        ok: false,
+        error: { code: "NOT_FOUND", message: "This gallery is not available." },
+      });
+    }
+    expect(state.cookiesSet).toEqual([]);
+  });
+
+  it("lock clears the cookie for that gallery's path only", async () => {
+    const gallery = await publishedGallery();
+
+    expect(await lockGalleryAction(gallery.slug)).toEqual({
+      ok: true,
+      data: undefined,
+    });
+    expect(state.cookiesSet).toEqual([
+      {
+        name: "gallery_access",
+        value: "",
+        options: expect.objectContaining({
+          path: `/gallery/${gallery.slug}`,
+          maxAge: 0,
+        }),
+      },
+    ]);
+    expect(await lockGalleryAction("../../x")).toMatchObject({
+      ok: false,
+      error: { code: "NOT_FOUND" },
+    });
   });
 });

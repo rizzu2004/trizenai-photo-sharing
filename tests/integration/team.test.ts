@@ -5,6 +5,7 @@ import {
   ConflictError,
   ForbiddenError,
   NotFoundError,
+  RateLimitedError,
   ValidationError,
 } from "@/server/errors";
 import {
@@ -13,6 +14,7 @@ import {
   listEventMembers,
   listTeamMembers,
   removeMemberFromEvent,
+  TEAM_MEMBER_CREATE_RATE_LIMIT,
 } from "@/server/services/team";
 import {
   asActor,
@@ -117,6 +119,33 @@ describe("createTeamMember", () => {
     expect(
       await db.user.findUniqueOrThrow({ where: { id: created.id } }),
     ).toMatchObject({ role: "TEAM_MEMBER", managedById: s.adminA.id });
+  });
+
+  it(`limits each admin to ${TEAM_MEMBER_CREATE_RATE_LIMIT.max} new accounts an hour`, async () => {
+    // As if the admin had just created their allowance of accounts.
+    await db.accessRateLimit.create({
+      data: {
+        key: `team-member-create:${s.adminA.id}`,
+        count: TEAM_MEMBER_CREATE_RATE_LIMIT.max,
+        resetAt: new Date(Date.now() + 30 * 60 * 1000),
+      },
+    });
+    const input = {
+      name: "One Too Many",
+      email: "toomany@example.test",
+      password: PASSWORD,
+    };
+
+    await expect(createTeamMember(s.adminA, input)).rejects.toBeInstanceOf(
+      RateLimitedError,
+    );
+    expect(
+      await db.user.findUnique({ where: { email: "toomany@example.test" } }),
+    ).toBeNull();
+    // Other admins are unaffected.
+    await expect(createTeamMember(s.adminB, input)).resolves.toMatchObject({
+      email: "toomany@example.test",
+    });
   });
 });
 

@@ -21,7 +21,12 @@ export function EventNav({
       label: access === "OWNER" ? "Photos" : "My uploads",
     },
     { href: `${base}/upload`, label: "Upload" },
-    ...(access === "OWNER" ? [{ href: `${base}/team`, label: "Team" }] : []),
+    ...(access === "OWNER"
+      ? [
+          { href: `${base}/gallery`, label: "Gallery" },
+          { href: `${base}/team`, label: "Team" },
+        ]
+      : []),
   ];
 
   return (

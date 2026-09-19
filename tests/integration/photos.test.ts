@@ -136,6 +136,45 @@ describe("listEventPhotos", () => {
     expect(new Set(ids).size).toBe(PHOTOS_PAGE_SIZE + 3);
   });
 
+  it("marks photos selected for the gallery and can list only those", async () => {
+    const gallery = await db.gallery.create({
+      data: {
+        eventId: s.event.id,
+        slug: "filter-test-gallery-slug",
+        title: "G",
+      },
+    });
+    await db.galleryPhoto.create({
+      data: {
+        galleryId: gallery.id,
+        photoId: s.otherMemberPhoto.id,
+        eventId: s.event.id,
+      },
+    });
+
+    const all = await listEventPhotos(s.adminA, s.event.id, {}, storage);
+    expect(all.photos.filter((p) => p.selected).map((p) => p.id)).toEqual([
+      s.otherMemberPhoto.id,
+    ]);
+
+    const selected = await listEventPhotos(
+      s.adminA,
+      s.event.id,
+      { filter: "selected" },
+      storage,
+    );
+    expect(selected.photos.map((p) => p.id)).toEqual([s.otherMemberPhoto.id]);
+
+    // A team member still only ever sees their own photos.
+    const memberView = await listEventPhotos(
+      s.member,
+      s.event.id,
+      { filter: "selected" },
+      storage,
+    );
+    expect(memberView.photos).toEqual([]);
+  });
+
   it("ignores a malformed cursor instead of failing", async () => {
     const page = await listEventPhotos(
       s.adminA,

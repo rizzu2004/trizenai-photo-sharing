@@ -13,9 +13,20 @@ import {
 import { db } from "@/server/db";
 import { ConflictError, NotFoundError } from "@/server/errors";
 import { isUniqueConstraintError } from "@/server/prisma-errors";
+import { enforceRateLimit, type RateLimitRule } from "@/server/rate-limit";
 import { parseInput } from "@/server/validate";
 
 export const TEAM_LIST_LIMIT = 200;
+
+/**
+ * New team-member logins per admin. Password hashing is deliberately
+ * expensive, so this stops scripted account creation from burning server
+ * resources while leaving room to onboard a whole team at once.
+ */
+export const TEAM_MEMBER_CREATE_RATE_LIMIT: RateLimitRule = {
+  max: 30,
+  windowSeconds: 60 * 60,
+};
 
 export type TeamMemberSummary = {
   id: string;
@@ -40,6 +51,11 @@ export async function createTeamMember(
 ): Promise<TeamMemberSummary> {
   assertAdmin(actor);
   const { name, email, password } = parseInput(createTeamMemberSchema, input);
+  await enforceRateLimit(
+    `team-member-create:${actor.id}`,
+    TEAM_MEMBER_CREATE_RATE_LIMIT,
+    "Too many new accounts at once. Please wait a while and try again.",
+  );
   const passwordHash = await hashPassword(password);
   const userId = newId();
 

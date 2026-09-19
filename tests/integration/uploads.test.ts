@@ -2,13 +2,23 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { PhotoStatus } from "@/generated/prisma/enums";
 import { MAX_UPLOAD_BYTES } from "@/lib/validation/upload";
 import { db } from "@/server/db";
-import { ConflictError, NotFoundError, ValidationError } from "@/server/errors";
+import {
+  ConflictError,
+  NotFoundError,
+  RateLimitedError,
+  ValidationError,
+} from "@/server/errors";
 import {
   MAX_PENDING_UPLOADS_PER_USER,
   MAX_PHOTOS_PER_EVENT,
   STORAGE_BUDGET_BYTES,
 } from "@/server/services/storage-quota";
-import { completeUploads, createUploadBatch } from "@/server/services/uploads";
+import {
+  completeUploads,
+  createUploadBatch,
+  UPLOAD_COMPLETE_RATE_LIMIT,
+  UPLOAD_SIGN_RATE_LIMIT,
+} from "@/server/services/uploads";
 import { FakeStorage } from "@/server/storage/fake";
 import {
   asActor,
@@ -475,5 +485,85 @@ describe("completeUploads", () => {
     await expect(
       completeUploads(s.member, { photoIds: ["../../x"] }, storage),
     ).rejects.toBeInstanceOf(ValidationError);
+  });
+});
+
+describe("upload API rate limits", () => {
+  /** Sends `count` requests at once; every one counts, whatever its outcome. */
+  const flood = (count: number, send: () => Promise<unknown>) =>
+    Promise.all(
+      Array.from({ length: count }, () => send().catch((e: unknown) => e)),
+    );
+
+  it(`allows ${UPLOAD_SIGN_RATE_LIMIT.max} signing requests a minute per user, then refuses without reserving`, async () => {
+    const results = await flood(UPLOAD_SIGN_RATE_LIMIT.max - 1, () =>
+      createUploadBatch(s.member, s.event.id, { files: [] }, storage),
+    );
+    expect(results.every((result) => result instanceof ValidationError)).toBe(
+      true,
+    );
+
+    // The last request within the limit still works...
+    await expect(
+      createUploadBatch(s.member, s.event.id, { files: [jpegFile()] }, storage),
+    ).resolves.toMatchObject({ uploads: [expect.any(Object)] });
+
+    // ...the next one is refused before anything is reserved or signed.
+    const error = await createUploadBatch(
+      s.member,
+      s.event.id,
+      { files: [jpegFile()] },
+      storage,
+    ).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(RateLimitedError);
+    expect((error as RateLimitedError).retryAfterSeconds).toBeGreaterThan(0);
+    expect(await db.photo.count()).toBe(1);
+    expect(storage.presignedPuts).toHaveLength(1);
+
+    // Limits are per user.
+    await expect(
+      createUploadBatch(
+        s.otherMember,
+        s.event.id,
+        { files: [jpegFile()] },
+        storage,
+      ),
+    ).resolves.toBeDefined();
+  });
+
+  it("counts requests for inaccessible events too, so floods are limited", async () => {
+    const results = await flood(UPLOAD_SIGN_RATE_LIMIT.max, () =>
+      createUploadBatch(
+        s.unassigned,
+        s.event.id,
+        { files: [jpegFile()] },
+        storage,
+      ),
+    );
+    expect(results.every((result) => result instanceof NotFoundError)).toBe(
+      true,
+    );
+
+    await expect(
+      createUploadBatch(
+        s.unassigned,
+        s.event.id,
+        { files: [jpegFile()] },
+        storage,
+      ),
+    ).rejects.toBeInstanceOf(RateLimitedError);
+  });
+
+  it(`allows ${UPLOAD_COMPLETE_RATE_LIMIT.max} completion requests a minute per user`, async () => {
+    const results = await flood(UPLOAD_COMPLETE_RATE_LIMIT.max, () =>
+      completeUploads(s.member, { photoIds: ["nothing"] }, storage),
+    );
+    expect(results.every((result) => result instanceof NotFoundError)).toBe(
+      true,
+    );
+
+    await expect(
+      completeUploads(s.member, { photoIds: ["nothing"] }, storage),
+    ).rejects.toBeInstanceOf(RateLimitedError);
   });
 });

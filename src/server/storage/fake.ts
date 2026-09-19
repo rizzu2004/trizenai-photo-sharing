@@ -14,6 +14,8 @@ export class FakeStorage implements StorageClient {
     contentType: string;
     contentLength: number;
   }[] = [];
+  /** Every key a view URL was issued for, in order. */
+  readonly presignedGets: string[] = [];
   /** When set, delete() throws, to exercise cleanup failures. */
   failDeletes = false;
 
@@ -50,6 +52,7 @@ export class FakeStorage implements StorageClient {
     key: string,
     options: { expiresInSeconds: number },
   ): Promise<string> {
+    this.presignedGets.push(key);
     return `https://fake-storage.test/get/${encodeURIComponent(key)}?expires=${options.expiresInSeconds}`;
   }
 

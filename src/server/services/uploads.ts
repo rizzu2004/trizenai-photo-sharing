@@ -13,6 +13,7 @@ import {
 import { assertCanUpload, type Actor } from "@/server/authz/policies";
 import { db } from "@/server/db";
 import { logUnexpectedError, NotFoundError } from "@/server/errors";
+import { enforceRateLimit, type RateLimitRule } from "@/server/rate-limit";
 import {
   getStorage,
   UPLOAD_URL_TTL_SECONDS,
@@ -24,6 +25,23 @@ import { assertQuotaAllows, PENDING_UPLOAD_WINDOW_MS } from "./storage-quota";
 
 /** Serialises storage reservations so concurrent batches can't overshoot the budget. */
 const STORAGE_RESERVATION_LOCK = 2_026_091_401;
+
+/**
+ * Per-user request limits for the upload API. Real uploads send one signing
+ * and one completion request per batch of up to 50 files, so these are far
+ * above normal use (1,000 files a minute) while stopping request floods.
+ */
+export const UPLOAD_SIGN_RATE_LIMIT: RateLimitRule = {
+  max: 20,
+  windowSeconds: 60,
+};
+export const UPLOAD_COMPLETE_RATE_LIMIT: RateLimitRule = {
+  max: 40,
+  windowSeconds: 60,
+};
+
+const TOO_MANY_UPLOAD_REQUESTS =
+  "Too many upload requests. Please wait a minute and try again.";
 
 export type SignedUpload = {
   photoId: string;
@@ -40,10 +58,11 @@ export type UploadResult =
 /**
  * Step 1 of an upload: reserve storage and hand out presigned PUT URLs.
  *
- * Authorization comes first (inaccessible events are a 404), then input
- * validation, then the quota check and row creation inside one transaction
- * holding an advisory lock, so parallel requests cannot both squeeze under
- * the budget. Each URL only accepts the exact declared size and type.
+ * The per-user request limit comes first, then authorization (inaccessible
+ * events are a 404), then input validation, then the quota check and row
+ * creation inside one transaction holding an advisory lock, so parallel
+ * requests cannot both squeeze under the budget. Each URL only accepts the
+ * exact declared size and type.
  */
 export async function createUploadBatch(
   actor: Actor,
@@ -51,6 +70,11 @@ export async function createUploadBatch(
   input: unknown,
   storage: StorageClient = getStorage(),
 ): Promise<{ uploads: SignedUpload[] }> {
+  await enforceRateLimit(
+    `upload:sign:${actor.id}`,
+    UPLOAD_SIGN_RATE_LIMIT,
+    TOO_MANY_UPLOAD_REQUESTS,
+  );
   await assertCanUpload(actor, eventId);
   const { files } = parseInput(createUploadBatchSchema, input);
   const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
@@ -123,6 +147,11 @@ export async function completeUploads(
   input: unknown,
   storage: StorageClient = getStorage(),
 ): Promise<{ results: UploadResult[] }> {
+  await enforceRateLimit(
+    `upload:complete:${actor.id}`,
+    UPLOAD_COMPLETE_RATE_LIMIT,
+    TOO_MANY_UPLOAD_REQUESTS,
+  );
   const { photoIds } = parseInput(completeUploadsSchema, input);
 
   const photos = await db.photo.findMany({

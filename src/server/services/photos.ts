@@ -26,8 +26,13 @@ export type PhotoListItem = {
   uploaderName: string;
   /** Short-lived presigned URL; the bucket itself is private. */
   viewUrl: string;
+  /** Selected for the event's gallery. */
+  selected: boolean;
   canDelete: boolean;
 };
+
+/** ALL photos, or only those SELECTED for the gallery. */
+export type PhotoFilter = "all" | "selected";
 
 export type PhotoPage = {
   photos: PhotoListItem[];
@@ -57,7 +62,7 @@ export function canDeletePhoto(
 export async function listEventPhotos(
   actor: Actor,
   eventId: string,
-  options: { cursor?: string | null } = {},
+  options: { cursor?: string | null; filter?: PhotoFilter } = {},
   storage: StorageClient = getStorage(),
 ): Promise<PhotoPage> {
   const access = await assertCanViewEvent(actor, eventId);
@@ -69,6 +74,7 @@ export async function listEventPhotos(
       eventId,
       status: PhotoStatus.UPLOADED,
       ...(access === "MEMBER" ? { uploadedById: actor.id } : {}),
+      ...(options.filter === "selected" ? { galleryPhotos: { some: {} } } : {}),
     },
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     take: PHOTOS_PAGE_SIZE + 1,
@@ -100,6 +106,7 @@ export async function listEventPhotos(
       viewUrl: await storage.presignGet(row.storageKey, {
         expiresInSeconds: VIEW_URL_TTL_SECONDS,
       }),
+      selected: row._count.galleryPhotos > 0,
       canDelete: canDeletePhoto(actor, access, {
         uploadedById: row.uploadedById,
         selectedForGallery: row._count.galleryPhotos > 0,

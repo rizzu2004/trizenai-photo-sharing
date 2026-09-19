@@ -63,9 +63,14 @@ export default async function EventOverviewPage({
               </Link>
             </Button>
             {isOwner && (
-              <Button asChild variant="outline">
-                <Link href={`${base}/team`}>Manage team</Link>
-              </Button>
+              <>
+                <Button asChild variant="outline">
+                  <Link href={`${base}/gallery`}>Customer gallery</Link>
+                </Button>
+                <Button asChild variant="outline">
+                  <Link href={`${base}/team`}>Manage team</Link>
+                </Button>
+              </>
             )}
           </CardContent>
         </Card>
