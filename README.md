@@ -6,25 +6,66 @@ A full-stack photo-sharing platform for event teams:
 - The **Admin/Lead** selects the best ones and publishes a gallery.
 - **Customers** view the published photos with a shareable link and PIN, without an account.
 
-> **Status:** Checkpoint 3 of 4: gallery publishing, the PIN-protected customer gallery and security hardening.
-> End-to-end tests, UI polish, deployment and the full documentation follow in Checkpoint 4.
+**Live app, demo accounts and a demo gallery (link + PIN)** are provided with the submission. Credentials are never committed to this repository.
 
 ## Technology stack
 
-| Concern        | Choice                                                                       |
-| -------------- | ---------------------------------------------------------------------------- |
-| Framework      | Next.js 16 (App Router), React 19, TypeScript (strict)                       |
-| UI             | Tailwind CSS v4, shadcn/ui (Radix)                                           |
-| Database       | PostgreSQL on Supabase, Prisma ORM 7 (`@prisma/adapter-pg`)                  |
-| Auth           | Better Auth: email/password, database sessions, scrypt password hashing      |
-| Validation     | Zod (shared by forms and server)                                             |
-| Object storage | Cloudflare R2 (S3 API), private bucket, presigned URLs                       |
-| Tests          | Vitest (unit + integration against real Postgres), Playwright (Checkpoint 4) |
-| Hosting / CI   | Vercel, GitHub Actions                                                       |
+| Concern        | Choice                                                                  |
+| -------------- | ----------------------------------------------------------------------- |
+| Framework      | Next.js 16 (App Router), React 19, TypeScript (strict)                  |
+| UI             | Tailwind CSS v4, shadcn/ui (Radix)                                      |
+| Database       | PostgreSQL on Supabase, Prisma ORM 7 (`@prisma/adapter-pg`)             |
+| Auth           | Better Auth: email/password, database sessions, scrypt password hashing |
+| Validation     | Zod (shared by forms and server)                                        |
+| Object storage | Cloudflare R2 (S3 API), private bucket, presigned URLs                  |
+| Tests          | Vitest (unit + integration against real Postgres), GitHub Actions CI    |
+| Hosting / CI   | Vercel, GitHub Actions                                                  |
 
-## Architecture (so far)
+## Architecture
 
-This is a modular monolith inside one Next.js app:
+A modular monolith: one Next.js app serves the UI, the Server Actions and a small JSON API. Image bytes never pass through it.
+
+```mermaid
+flowchart LR
+  B[Browser] -- pages, Server Actions, JSON API --> N[Next.js on Vercel<br/>UI + service layer]
+  N -- Prisma over TLS --> P[(Supabase Postgres)]
+  N -- presign PUT/GET, HEAD, range GET, DELETE --> R[(Cloudflare R2<br/>private bucket)]
+  B -- direct upload / view<br/>with short-lived presigned URLs --> R
+  C[Customer browser] -- link + PIN --> N
+```
+
+Every request follows the same path: **authenticate → validate (Zod) → authorize (service layer) → scoped query**. The proxy only redirects signed-out visitors; it is never the security boundary.
+
+### Database design
+
+```mermaid
+erDiagram
+  users ||--o{ users : "manages (team members)"
+  users ||--o{ events : owns
+  users ||--o{ event_members : "assigned to"
+  events ||--o{ event_members : has
+  events ||--o{ photos : contains
+  users ||--o{ photos : uploaded
+  events ||--o| galleries : "has one"
+  galleries ||--o{ gallery_photos : selects
+  photos ||--o{ gallery_photos : "selected in"
+  users ||--o{ sessions : has
+  users ||--o{ accounts : has
+```
+
+| Table                                                           | Purpose                                                                               | Key rules                                                                                                                     |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `users`, `accounts`, `sessions`, `verifications`, `rate_limits` | Better Auth (password hashes in `accounts`, database sessions)                        | `role` ADMIN/TEAM_MEMBER; CHECK: team members always have a managing admin                                                    |
+| `events`                                                        | An admin's event                                                                      | `owner_id` → the admin                                                                                                        |
+| `event_members`                                                 | Team member ↔ event assignment                                                        | composite primary key                                                                                                         |
+| `photos`                                                        | Metadata only: event, uploader, filename, storage key, type, size, status, timestamps | `status` PENDING/UPLOADED/FAILED; unique storage key; size > 0                                                                |
+| `galleries`                                                     | One per event: share slug, title, PIN hash, PIN version, status                       | unique slug; CHECK: published ⇒ PIN and publish time                                                                          |
+| `gallery_photos`                                                | Selected photos                                                                       | composite foreign keys (`gallery_id`, `event_id`) and (`photo_id`, `event_id`): a photo from another event cannot be selected |
+| `access_rate_limits`                                            | App rate-limit counters                                                               | indexed by reset time for pruning                                                                                             |
+
+Row-level security is enabled on every table, and Supabase's Data API roles hold no privileges on them.
+
+### Code layout
 
 ```
 src/
@@ -249,13 +290,49 @@ CI (GitHub Actions) runs on every push and pull request:
 
 ## Deployment
 
-**Vercel** builds the app with `prisma generate` (on install) and `next build`. The build **never** touches the database schema.
+Hosting: **Vercel** (Hobby), **Supabase** (free), **Cloudflare R2** (free tier; the app's own 5 GB ceiling keeps usage well inside it). No paid services are needed.
 
-**Production migrations are an explicit deployment step.** Run them deliberately, before promoting code that depends on the new schema:
+`vercel.json` pins functions to Tokyo (`hnd1`), next to the Supabase project (`ap-northeast-1`). Change both together if you use another region.
 
-```bash
-# with DIRECT_URL set to the production session-pooler URL in your shell
-npm run db:migrate:deploy
-```
+1. **Database.** Apply the migrations explicitly (the Vercel build never touches the schema):
 
-Full deployment documentation follows in Checkpoint 4.
+   ```bash
+   # with DIRECT_URL set to the production session-pooler URL
+   npm run db:migrate:deploy
+   ```
+
+2. **Vercel project.** Import the GitHub repository (framework: Next.js; build settings: defaults). Set these environment variables for **Production**:
+
+   | Variable                                                                 | Value                                                                                                     |
+   | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
+   | `DATABASE_URL`                                                           | Supabase transaction pooler URL (port 6543)                                                               |
+   | `DATABASE_CA_CERT`                                                       | Optional (recommended): Supabase CA certificate (PEM)                                                     |
+   | `BETTER_AUTH_SECRET`                                                     | A new random value, e.g. `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"` |
+   | `BETTER_AUTH_URL`                                                        | The production URL, e.g. `https://your-app.vercel.app` (no trailing slash)                                |
+   | `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET` | Bucket-scoped R2 token (Object Read & Write)                                                              |
+
+   `DIRECT_URL` and `DATABASE_URL_TEST` are not needed on Vercel.
+
+3. **R2 CORS.** Add the production origin (e.g. `https://your-app.vercel.app`) to the bucket's CORS rule, with `PUT` and `content-type`.
+4. **Deploy**, then open the production URL. Use that exact URL: auth and same-origin checks only accept `BETTER_AUTH_URL`, so Vercel's per-deployment preview URLs cannot sign in.
+
+## Demo walkthrough
+
+1. Register an admin, create an event, and create a team member on **Team**; assign them on the event's **Team** tab.
+2. Sign in as the team member (another browser), open the event and upload a few photos.
+3. As the admin, open **Photos**, select some, then on **Gallery** generate a PIN (copy it: it is shown once) and publish. Copy the share link.
+4. Open the link in a private window: a wrong PIN is rejected, the right PIN shows exactly the selected photos. Unpublishing hides the gallery immediately; resetting the PIN signs customers out.
+
+## Known limitations
+
+- One gallery per event. The PIN cannot be shown again after it is set (set a new one instead).
+- Photos are shown as the uploaded originals (no thumbnails); JPEG, PNG and WebP only (no HEIC).
+- A presigned image URL keeps working for up to 1 hour if someone forwards it; it contains the object key and access key id, never the secret.
+- Unfinished (pending) uploads are hidden and counted against the budget, but not purged automatically.
+- Anyone can make a gallery's PIN form refuse attempts for up to an hour by spending its failure budget (a deliberate trade-off against guessing); customers already signed in are unaffected.
+- A 6-digit PIN protects against online guessing (rate limits); its hash would not resist offline guessing if the database itself leaked.
+- The CSP allows inline scripts (Next.js bootstrap); nonces would force per-request rendering of every page.
+- Client addresses for rate limits come from Vercel's `x-forwarded-for`; other hosts need their trusted proxy configured.
+- No email flows (invitations, password reset); the admin shares team members' initial passwords.
+- Supabase free projects pause after a week of inactivity: resume the project before an evaluation.
+- Playwright browser tests are not included; the flows are covered by integration tests and a scripted end-to-end run against the production build.
