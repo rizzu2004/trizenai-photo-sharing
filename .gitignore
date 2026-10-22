@@ -47,5 +47,5 @@ next-env.d.ts
 # prisma client (generated on install via `prisma generate`)
 /src/generated/
 
-# challenge brief (kept locally, not published with the source)
-/TrizenAI_Full_Stack_Internship_Challenge.pdf
+# local reference documents (kept locally, not published with the source)
+/*.pdf

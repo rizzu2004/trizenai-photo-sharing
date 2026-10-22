@@ -14,8 +14,8 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: {
-    template: "%s · TrizenAI Photos",
-    default: "TrizenAI Photos",
+    template: "%s · Snaps",
+    default: "Snaps",
   },
   description:
     "Collaborative event photo uploads, curated galleries, and PIN-protected sharing.",

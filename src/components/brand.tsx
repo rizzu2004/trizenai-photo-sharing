@@ -8,7 +8,7 @@ export function Brand({ href = "/" }: { href?: string | null }) {
       <span className="flex size-7 items-center justify-center rounded-lg bg-primary text-primary-foreground">
         <CameraIcon className="size-4" aria-hidden />
       </span>
-      TrizenAI Photos
+      Snaps
     </>
   );
   const className = "flex items-center gap-2 font-semibold tracking-tight";

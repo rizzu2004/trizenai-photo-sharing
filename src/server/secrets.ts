@@ -15,9 +15,7 @@ export function deriveSubkey(
   masterSecret: string,
   purpose: SubkeyPurpose,
 ): Buffer {
-  return Buffer.from(
-    hkdfSync("sha256", masterSecret, "trizenai-photos", purpose, 32),
-  );
+  return Buffer.from(hkdfSync("sha256", masterSecret, "snaps", purpose, 32));
 }
 
 const subkeys = new Map<SubkeyPurpose, Buffer>();

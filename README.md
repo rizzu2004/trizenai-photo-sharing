@@ -1,4 +1,4 @@
-# TrizenAI Photos
+# Snaps
 
 A full-stack photo-sharing platform for event teams:
 
@@ -6,7 +6,7 @@ A full-stack photo-sharing platform for event teams:
 - The **Admin/Lead** selects the best ones and publishes a gallery.
 - **Customers** view the published photos with a shareable link and PIN, without an account.
 
-**Live app, demo accounts and a demo gallery (link + PIN)** are provided with the submission. Credentials are never committed to this repository.
+A live demo, demo accounts and a demo gallery (link + PIN) are available on request. Credentials are never committed to this repository.
 
 ## Technology stack
 
