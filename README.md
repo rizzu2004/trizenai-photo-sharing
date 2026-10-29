@@ -126,6 +126,19 @@ Image bytes never touch the database or the app server. Uploads go straight from
    - Verified photos become `UPLOADED`.
    - Rejected ones have their object deleted and their reservation released.
 
+**Two drivers behind one interface.** `StorageClient` has five methods
+(`presignPut`, `presignGet`, `head`, `readRange`, `delete`) and `getStorage()`
+is the only place a backend is chosen:
+
+- **`local`** (the default) keeps files under `.storage/` and signs URLs back
+  into the app (`/api/local-storage/<key>`) with an HMAC over the key, content
+  type, length and expiry. The PUT endpoint accepts only the exact signed type
+  and byte count, so the verification above behaves identically to R2, and
+  nothing is served without a valid, unexpired signature.
+- **`r2`** uses Cloudflare R2's presigned URLs. It is never implicit: it must be
+  named in `STORAGE_DRIVER`, so a development machine, a test run or a demo
+  cannot contact a bucket by accident.
+
 Photos are displayed through presigned GET URLs that expire after 1 hour. Storage keys are always built by the server as `events/<eventId>/photos/<photoId>`, never from filenames. Storage credentials never leave the server. Like any presigned URL, the links contain the object key (so the event and photo ids) and the access key **id**, but never the secret; without a valid signature, storage refuses the object.
 
 **Storage safeguards.** R2's free allowance is larger than this on purpose; these are hard internal limits, enforced server-side:
@@ -211,14 +224,33 @@ Every response carries a Content-Security-Policy (scripts, styles and fonts only
 
 ## Local setup
 
-**Prerequisites:** Node.js 22 and a Supabase project for development.
+Runs entirely on one machine: a local PostgreSQL server and photos on disk. No
+cloud account, and no internet connection once the dependencies are installed.
+
+**Prerequisites:** Node.js 22 and PostgreSQL 17 (`winget install -e --id
+PostgreSQL.PostgreSQL.17`, or any existing server).
 
 ```bash
-npm install                 # also generates the Prisma client
-cp .env.example .env.local  # then fill in the values (see below)
-npm run db:migrate:deploy   # apply migrations to the dev database
-npm run dev                 # http://localhost:3000
+createdb -U postgres snaps        # any empty database will do
+npm install                       # also generates the Prisma client
+cp .env.example .env.local        # then fill in the values (see below)
+npm run db:migrate:deploy         # create the schema
+npm run db:seed                   # demo accounts, event, photos and gallery
+npm run dev                       # http://localhost:3000
 ```
+
+The three database URLs point at that server, for example
+`postgresql://postgres:PASSWORD@localhost:5432/snaps` (the test URL needs
+`?schema=test` appended). Nothing else is required: storage defaults to the
+local filesystem, so `STORAGE_DRIVER` and the `R2_*` variables can stay empty.
+
+`npm run db:seed` prints the demo credentials, the gallery link and its PIN. It
+is idempotent, only ever touches its own demo workspace, and takes `--reset`
+for a clean slate. Drop your own images into `demo-photos/` to use them instead
+of the generated samples.
+
+> `npm run dev` is the simplest way to run the demo. `npm run build && npm start`
+> works too and stores photos in the same place.
 
 ### Environment variables
 
@@ -230,10 +262,15 @@ npm run dev                 # http://localhost:3000
 | `DATABASE_URL_TEST`    | Integration tests | Dev database URL with `?schema=test` (the suite truncates this schema) |
 | `BETTER_AUTH_SECRET`   | App runtime       | ≥ 32 random characters                                                 |
 | `BETTER_AUTH_URL`      | App runtime       | Public base URL, e.g. `http://localhost:3000`                          |
+| `STORAGE_DRIVER`       | App runtime       | `local` (default) or `r2`; set `r2` in production                      |
+| `LOCAL_STORAGE_DIR`    | App runtime       | Where the local driver keeps files (default `.storage`, gitignored)    |
 | `R2_ACCOUNT_ID`        | App runtime       | Cloudflare account id (the S3 endpoint is derived from it)             |
 | `R2_ACCESS_KEY_ID`     | App runtime       | R2 API token access key id (bucket-scoped, Object Read & Write)        |
 | `R2_SECRET_ACCESS_KEY` | App runtime       | R2 API token secret                                                    |
 | `R2_BUCKET`            | App runtime       | Name of the private bucket                                             |
+
+The four `R2_*` variables are required only when `STORAGE_DRIVER` is `r2`, so a
+local checkout needs no cloud credentials at all.
 
 Secrets live only in `.env.local` (gitignored) or the hosting provider's settings. Only `.env.example` is committed. Tests and CI use fake storage values and never need real R2 credentials.
 
@@ -246,16 +283,17 @@ Secrets live only in `.env.local` (gitignored) or the hosting provider's setting
 
 ## Scripts
 
-| Command                                 | Purpose                                                  |
-| --------------------------------------- | -------------------------------------------------------- |
-| `npm run dev`                           | Start the dev server                                     |
-| `npm run typecheck`                     | Generate route types and run `tsc`                       |
-| `npm run lint` / `npm run format:check` | ESLint / Prettier                                        |
-| `npm run test:unit`                     | Unit tests (no database)                                 |
-| `npm run test:integration`              | Integration tests against `DATABASE_URL_TEST`            |
-| `npm run build`                         | Production build                                         |
-| `npm run db:migrate:deploy`             | Apply pending migrations to the database in `DIRECT_URL` |
-| `npm run db:migrate:status`             | Show migration status                                    |
+| Command                                 | Purpose                                                           |
+| --------------------------------------- | ----------------------------------------------------------------- |
+| `npm run dev`                           | Start the dev server                                              |
+| `npm run typecheck`                     | Generate route types and run `tsc`                                |
+| `npm run lint` / `npm run format:check` | ESLint / Prettier                                                 |
+| `npm run test:unit`                     | Unit tests (no database)                                          |
+| `npm run test:integration`              | Integration tests against `DATABASE_URL_TEST`                     |
+| `npm run build`                         | Production build                                                  |
+| `npm run db:migrate:deploy`             | Apply pending migrations to the database in `DIRECT_URL`          |
+| `npm run db:seed`                       | Create or refresh the demo workspace (`-- --reset` to rebuild it) |
+| `npm run db:migrate:status`             | Show migration status                                             |
 
 ## Testing
 
@@ -309,6 +347,7 @@ Hosting: **Vercel** (Hobby), **Supabase** (free), **Cloudflare R2** (free tier; 
    | `DATABASE_CA_CERT`                                                       | Optional (recommended): Supabase CA certificate (PEM)                                                     |
    | `BETTER_AUTH_SECRET`                                                     | A new random value, e.g. `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"` |
    | `BETTER_AUTH_URL`                                                        | The production URL, e.g. `https://your-app.vercel.app` (no trailing slash)                                |
+   | `STORAGE_DRIVER`                                                         | `r2` — required for durable storage; the app warns and stores locally if unset                            |
    | `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET` | Bucket-scoped R2 token (Object Read & Write)                                                              |
 
    `DIRECT_URL` and `DATABASE_URL_TEST` are not needed on Vercel.

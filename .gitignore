@@ -49,3 +49,7 @@ next-env.d.ts
 
 # local reference documents (kept locally, not published with the source)
 /*.pdf
+
+# local object storage (STORAGE_DRIVER=local) and demo images
+/.storage/
+/demo-photos/

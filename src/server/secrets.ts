@@ -2,7 +2,8 @@ import "server-only";
 import { hkdfSync } from "node:crypto";
 import { env } from "@/env";
 
-export type SubkeyPurpose = "gallery-access-token" | "client-address";
+export type SubkeyPurpose =
+  "gallery-access-token" | "client-address" | "local-storage-url";
 
 /**
  * A 256-bit key for one purpose, derived from the master secret with

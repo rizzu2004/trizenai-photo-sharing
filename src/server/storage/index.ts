@@ -1,5 +1,8 @@
 import "server-only";
-import { env } from "@/env";
+import path from "node:path";
+import { env, R2_VARIABLES } from "@/env";
+import { appSubkey } from "@/server/secrets";
+import { createLocalStorage } from "./local";
 import { createR2Storage } from "./r2";
 
 /** How long a browser may use a presigned upload URL. */
@@ -43,15 +46,65 @@ export interface StorageClient {
   delete(key: string): Promise<void>;
 }
 
-let r2Storage: StorageClient | undefined;
+/** Where the local driver keeps its files when nothing else is configured. */
+export const DEFAULT_LOCAL_STORAGE_DIR = ".storage";
 
-/** The app's storage client (Cloudflare R2), created on first use. */
+export function localStorageRoot(): string {
+  // The directory is read at runtime, so the bundler must not treat it as a
+  // build-time asset path: tracing it would pull the whole project into the
+  // server output.
+  return path.resolve(
+    /*turbopackIgnore: true*/ process.cwd(),
+    env.LOCAL_STORAGE_DIR ?? DEFAULT_LOCAL_STORAGE_DIR,
+  );
+}
+
+let storage: StorageClient | undefined;
+
+/**
+ * The app's storage client, created on first use.
+ *
+ * The driver is resolved from the environment: development and tests use the
+ * local filesystem unless `STORAGE_DRIVER=r2` is set explicitly, so a demo or
+ * a test run cannot contact a cloud bucket by accident. The R2 client is only
+ * constructed inside the `r2` branch.
+ */
 export function getStorage(): StorageClient {
-  r2Storage ??= createR2Storage({
-    accountId: env.R2_ACCOUNT_ID,
-    accessKeyId: env.R2_ACCESS_KEY_ID,
-    secretAccessKey: env.R2_SECRET_ACCESS_KEY,
-    bucket: env.R2_BUCKET,
+  storage ??= createStorage();
+  return storage;
+}
+
+function createStorage(): StorageClient {
+  if (env.storageDriver === "local") {
+    if (env.NODE_ENV === "production" && !env.STORAGE_DRIVER) {
+      // Never fall back to a cloud bucket, but do not let a deployment store
+      // photos on a disk that disappears without saying so.
+      console.warn(
+        JSON.stringify({
+          level: "warn",
+          context: "storage.createStorage",
+          message:
+            "STORAGE_DRIVER is not set: using local filesystem storage in production. Set STORAGE_DRIVER=r2 for durable storage.",
+        }),
+      );
+    }
+    return createLocalStorage({
+      rootDir: localStorageRoot(),
+      baseUrl: env.BETTER_AUTH_URL,
+      signingKey: appSubkey("local-storage-url"),
+    });
+  }
+
+  const missing = R2_VARIABLES.filter((name) => !env[name]);
+  if (missing.length > 0) {
+    throw new Error(
+      `The "r2" storage driver needs ${missing.join(", ")} to be set.`,
+    );
+  }
+  return createR2Storage({
+    accountId: env.R2_ACCOUNT_ID!,
+    accessKeyId: env.R2_ACCESS_KEY_ID!,
+    secretAccessKey: env.R2_SECRET_ACCESS_KEY!,
+    bucket: env.R2_BUCKET!,
   });
-  return r2Storage;
 }
