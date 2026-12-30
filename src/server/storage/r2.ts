@@ -19,9 +19,24 @@ export type R2Config = {
 
 /** Cloudflare R2 through its S3-compatible API. The bucket stays private. */
 export function createR2Storage(config: R2Config): StorageClient {
-  const client = new S3Client({
+  return createS3Storage({
+    ...config,
     region: "auto",
     endpoint: `https://${config.accountId}.r2.cloudflarestorage.com`,
+  });
+}
+
+type S3Config = Omit<R2Config, "accountId"> & {
+  endpoint: string;
+  region: string;
+  forcePathStyle?: boolean;
+};
+
+export function createS3Storage(config: S3Config): StorageClient {
+  const client = new S3Client({
+    region: config.region,
+    endpoint: config.endpoint,
+    forcePathStyle: config.forcePathStyle,
     credentials: {
       accessKeyId: config.accessKeyId,
       secretAccessKey: config.secretAccessKey,

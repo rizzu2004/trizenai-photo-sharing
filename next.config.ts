@@ -1,6 +1,12 @@
 import type { NextConfig } from "next";
 
 const isDevelopment = process.env.NODE_ENV === "development";
+const projectRef = process.env.SUPABASE_PROJECT_REF;
+const storageOrigin =
+  process.env.STORAGE_DRIVER === "supabase" &&
+  projectRef?.match(/^[a-z0-9]{20}$/)
+    ? `https://${projectRef}.storage.supabase.co`
+    : "https://*.r2.cloudflarestorage.com";
 
 /**
  * Baseline Content-Security-Policy.
@@ -18,8 +24,8 @@ const contentSecurityPolicy = [
   "default-src 'self'",
   `script-src 'self' 'unsafe-inline'${isDevelopment ? " 'unsafe-eval'" : ""}`,
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob: https://*.r2.cloudflarestorage.com",
-  "connect-src 'self' https://*.r2.cloudflarestorage.com",
+  `img-src 'self' data: blob: ${storageOrigin}`,
+  `connect-src 'self' ${storageOrigin}`,
   "font-src 'self'",
   "object-src 'none'",
   "base-uri 'self'",

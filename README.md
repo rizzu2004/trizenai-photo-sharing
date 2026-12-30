@@ -17,7 +17,7 @@ A live demo, demo accounts and a demo gallery (link + PIN) are available on requ
 | Database       | PostgreSQL on Supabase, Prisma ORM 7 (`@prisma/adapter-pg`)             |
 | Auth           | Better Auth: email/password, database sessions, scrypt password hashing |
 | Validation     | Zod (shared by forms and server)                                        |
-| Object storage | Cloudflare R2 (S3 API), private bucket, presigned URLs                  |
+| Object storage | Supabase Storage or Cloudflare R2, private bucket, presigned URLs       |
 | Tests          | Vitest (unit + integration against real Postgres), GitHub Actions CI    |
 | Hosting / CI   | Vercel, GitHub Actions                                                  |
 
@@ -126,7 +126,7 @@ Image bytes never touch the database or the app server. Uploads go straight from
    - Verified photos become `UPLOADED`.
    - Rejected ones have their object deleted and their reservation released.
 
-**Two drivers behind one interface.** `StorageClient` has five methods
+**Storage drivers.** `StorageClient` has five methods
 (`presignPut`, `presignGet`, `head`, `readRange`, `delete`) and `getStorage()`
 is the only place a backend is chosen:
 
@@ -135,6 +135,8 @@ is the only place a backend is chosen:
   type, length and expiry. The PUT endpoint accepts only the exact signed type
   and byte count, so the verification above behaves identically to R2, and
   nothing is served without a valid, unexpired signature.
+- **`supabase`** uses the project's S3 endpoint with path-style signed URLs.
+  Set the five `SUPABASE_*` values from the Storage dashboard on the server.
 - **`r2`** uses Cloudflare R2's presigned URLs. It is never implicit: it must be
   named in `STORAGE_DRIVER`, so a development machine, a test run or a demo
   cannot contact a bucket by accident.
@@ -145,7 +147,7 @@ Photos are displayed through presigned GET URLs that expire after 1 hour. Storag
 
 | Limit                                          | Value                                   |
 | ---------------------------------------------- | --------------------------------------- |
-| Total storage reserved by the whole deployment | **5 GB** (5,000,000,000 bytes)          |
+| Total storage reserved by the whole deployment | 900 MB on Supabase, 5 GB otherwise      |
 | Size per photo                                 | 20 MB (also enforced by R2's signature) |
 | Photos per signing request                     | 50                                      |
 | Photos per event                               | 2,000                                   |
@@ -328,7 +330,16 @@ CI (GitHub Actions) runs on every push and pull request:
 
 ## Deployment
 
-Hosting: **Vercel** (Hobby), **Supabase** (free), **Cloudflare R2** (free tier; the app's own 5 GB ceiling keeps usage well inside it). No paid services are needed.
+Hosting uses Vercel and Supabase PostgreSQL. For the private demo, enable the
+S3 protocol in Supabase Storage, create a private bucket, and select
+`STORAGE_DRIVER=supabase`. Configure `SUPABASE_PROJECT_REF`, `SUPABASE_REGION`,
+`SUPABASE_BUCKET`, `SUPABASE_ACCESS_KEY_ID` and `SUPABASE_SECRET_ACCESS_KEY`.
+Use the Storage S3 keys. Keep the secret on the server.
+
+Set `BASIC_AUTH_USERNAME` and `BASIC_AUTH_PASSWORD` on Vercel. The browser
+prompts for these before all routes, including client galleries and APIs.
+Missing credentials on Vercel return HTTP 503. Local development skips this
+prompt when both variables are unset. Staff sign-in and gallery PINs still apply.
 
 `vercel.json` pins functions to Tokyo (`hnd1`), next to the Supabase project (`ap-northeast-1`). Change both together if you use another region.
 
@@ -347,12 +358,12 @@ Hosting: **Vercel** (Hobby), **Supabase** (free), **Cloudflare R2** (free tier; 
    | `DATABASE_CA_CERT`                                                       | Optional (recommended): Supabase CA certificate (PEM)                                                     |
    | `BETTER_AUTH_SECRET`                                                     | A new random value, e.g. `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"` |
    | `BETTER_AUTH_URL`                                                        | The production URL, e.g. `https://your-app.vercel.app` (no trailing slash)                                |
-   | `STORAGE_DRIVER`                                                         | `r2` — required for durable storage; the app warns and stores locally if unset                            |
+   | `STORAGE_DRIVER`                                                         | `supabase` as above, or `r2` with the following Cloudflare credentials                                    |
    | `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET` | Bucket-scoped R2 token (Object Read & Write)                                                              |
 
    `DIRECT_URL` and `DATABASE_URL_TEST` are not needed on Vercel.
 
-3. **R2 CORS.** Add the production origin (e.g. `https://your-app.vercel.app`) to the bucket's CORS rule, with `PUT` and `content-type`.
+3. **For R2 only**, add the production origin (e.g. `https://your-app.vercel.app`) to the bucket's CORS rule, with `PUT` and `content-type`.
 4. **Deploy**, then open the production URL. Use that exact URL: auth and same-origin checks only accept `BETTER_AUTH_URL`, so Vercel's per-deployment preview URLs cannot sign in.
 
 ## Demo walkthrough

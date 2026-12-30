@@ -3,7 +3,7 @@ import path from "node:path";
 import { env, R2_VARIABLES } from "@/env";
 import { appSubkey } from "@/server/secrets";
 import { createLocalStorage } from "./local";
-import { createR2Storage } from "./r2";
+import { createR2Storage, createS3Storage } from "./r2";
 
 /** How long a browser may use a presigned upload URL. */
 export const UPLOAD_URL_TTL_SECONDS = 10 * 60;
@@ -61,14 +61,7 @@ export function localStorageRoot(): string {
 
 let storage: StorageClient | undefined;
 
-/**
- * The app's storage client, created on first use.
- *
- * The driver is resolved from the environment: development and tests use the
- * local filesystem unless `STORAGE_DRIVER=r2` is set explicitly, so a demo or
- * a test run cannot contact a cloud bucket by accident. The R2 client is only
- * constructed inside the `r2` branch.
- */
+/** Lazily construct only the selected storage driver. */
 export function getStorage(): StorageClient {
   storage ??= createStorage();
   return storage;
@@ -84,7 +77,7 @@ function createStorage(): StorageClient {
           level: "warn",
           context: "storage.createStorage",
           message:
-            "STORAGE_DRIVER is not set: using local filesystem storage in production. Set STORAGE_DRIVER=r2 for durable storage.",
+            "STORAGE_DRIVER is not set: using local filesystem storage in production. Choose supabase or r2 for durable storage.",
         }),
       );
     }
@@ -92,6 +85,17 @@ function createStorage(): StorageClient {
       rootDir: localStorageRoot(),
       baseUrl: env.BETTER_AUTH_URL,
       signingKey: appSubkey("local-storage-url"),
+    });
+  }
+
+  if (env.storageDriver === "supabase") {
+    return createS3Storage({
+      endpoint: `https://${env.SUPABASE_PROJECT_REF}.storage.supabase.co/storage/v1/s3`,
+      region: env.SUPABASE_REGION!,
+      forcePathStyle: true,
+      accessKeyId: env.SUPABASE_ACCESS_KEY_ID!,
+      secretAccessKey: env.SUPABASE_SECRET_ACCESS_KEY!,
+      bucket: env.SUPABASE_BUCKET!,
     });
   }
 

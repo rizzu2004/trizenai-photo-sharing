@@ -39,6 +39,39 @@ afterEach(() => {
 });
 
 describe("getStorage", () => {
+  it("signs uploads and views for the private Supabase bucket", async () => {
+    const { storage, createR2Storage } = await loadStorage({
+      STORAGE_DRIVER: "supabase",
+      SUPABASE_PROJECT_REF: "a".repeat(20),
+      SUPABASE_REGION: "ap-northeast-1",
+      SUPABASE_BUCKET: "snaps-photos",
+      SUPABASE_ACCESS_KEY_ID: "test",
+      SUPABASE_SECRET_ACCESS_KEY: "fake-secret",
+    });
+    const client = storage.getStorage();
+    const key = "events/e1/photos/p1";
+    const upload = new URL(
+      await client.presignPut(key, {
+        contentType: "image/jpeg",
+        contentLength: 128,
+        expiresInSeconds: 60,
+      }),
+    );
+    const view = new URL(
+      await client.presignGet(key, { expiresInSeconds: 60 }),
+    );
+    expect(upload.origin).toBe(
+      "https://aaaaaaaaaaaaaaaaaaaa.storage.supabase.co",
+    );
+    expect(upload.pathname).toBe("/storage/v1/s3/snaps-photos/" + key);
+    expect(view.pathname).toBe(upload.pathname);
+    expect(upload.searchParams.get("X-Amz-SignedHeaders")).toContain(
+      "content-length;content-type",
+    );
+    expect(view.searchParams.get("X-Amz-Signature")).toBeTruthy();
+    expect(createR2Storage).not.toHaveBeenCalled();
+  }, 30_000);
+
   it("uses the filesystem when no driver is configured", async () => {
     const { storage, createR2Storage } = await loadStorage({});
 

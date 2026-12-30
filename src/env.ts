@@ -6,7 +6,7 @@ import { z } from "zod";
  * deployment fails fast with a clear message instead of failing at runtime.
  * Error messages name the variable but never echo its value.
  */
-export const STORAGE_DRIVERS = ["local", "r2"] as const;
+export const STORAGE_DRIVERS = ["local", "r2", "supabase"] as const;
 export type StorageDriver = (typeof STORAGE_DRIVERS)[number];
 
 /** The four variables the R2 adapter cannot run without. */
@@ -17,13 +17,15 @@ export const R2_VARIABLES = [
   "R2_BUCKET",
 ] as const;
 
-/**
- * Which storage backend to use. R2 is never implicit: it has to be asked for
- * by name, so development, tests and demos store files locally and can never
- * reach a cloud bucket by accident. A production deployment must therefore set
- * `STORAGE_DRIVER=r2`; `getStorage()` warns if it is left unset there, because
- * a serverless filesystem does not persist.
- */
+const SUPABASE_VARIABLES = [
+  "SUPABASE_PROJECT_REF",
+  "SUPABASE_REGION",
+  "SUPABASE_ACCESS_KEY_ID",
+  "SUPABASE_SECRET_ACCESS_KEY",
+  "SUPABASE_BUCKET",
+] as const;
+
+/** Cloud storage is always selected explicitly. */
 export function resolveStorageDriver(source: {
   STORAGE_DRIVER?: StorageDriver;
 }): StorageDriver {
@@ -92,19 +94,35 @@ const baseServerEnvSchema = z.object({
       "must be a bucket name (lowercase letters, digits and hyphens)",
     )
     .optional(),
+  SUPABASE_PROJECT_REF: z
+    .string()
+    .regex(/^[a-z0-9]{20}$/)
+    .optional(),
+  SUPABASE_REGION: z
+    .string()
+    .regex(/^[a-z0-9-]+$/)
+    .optional(),
+  SUPABASE_ACCESS_KEY_ID: z.string().trim().min(1).optional(),
+  SUPABASE_SECRET_ACCESS_KEY: z.string().trim().min(1).optional(),
+  SUPABASE_BUCKET: z
+    .string()
+    .regex(/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/)
+    .optional(),
   BETTER_AUTH_URL: z
     .url({ protocol: /^https?$/, error: "must be an http(s) URL" })
     .refine((value) => !value.endsWith("/"), "must not end with a slash"),
 });
 
 export const serverEnvSchema = baseServerEnvSchema.superRefine((value, ctx) => {
-  if (resolveStorageDriver(value) !== "r2") return;
-  for (const name of R2_VARIABLES) {
+  const driver = resolveStorageDriver(value);
+  if (driver === "local") return;
+  const required = driver === "supabase" ? SUPABASE_VARIABLES : R2_VARIABLES;
+  for (const name of required) {
     if (value[name] === undefined) {
       ctx.addIssue({
         code: "custom",
         path: [name],
-        message: 'is required when the storage driver is "r2"',
+        message: `is required when the storage driver is "${driver}"`,
       });
     }
   }

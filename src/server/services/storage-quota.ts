@@ -1,4 +1,5 @@
 import "server-only";
+import { env } from "@/env";
 import { ConflictError } from "@/server/errors";
 
 /**
@@ -9,7 +10,8 @@ import { ConflictError } from "@/server/errors";
  * always removed before their row, so this can only over-estimate what is
  * actually stored.
  */
-export const STORAGE_BUDGET_BYTES = 5_000_000_000; // 5 GB (decimal, stricter than 5 GiB)
+export const STORAGE_BUDGET_BYTES =
+  env.storageDriver === "supabase" ? 900_000_000 : 5_000_000_000;
 
 /** Bounds the number of objects a single event can create. */
 export const MAX_PHOTOS_PER_EVENT = 2_000;
